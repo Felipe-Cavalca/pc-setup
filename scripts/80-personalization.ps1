@@ -107,27 +107,55 @@ function Set-PcSetupProfileJunction {
     return [pscustomobject]@{ Path = $linkPath; Target = $expectedTarget; Action = 'Created' }
 }
 
+function Resolve-PcSetupGoogleDriveMountPointState {
+    param(
+        [Parameter(Mandatory)][bool]$RegistryKeyExists,
+        [Parameter(Mandatory)][bool]$PropertyExists,
+        [AllowNull()][string]$CurrentMountPoint,
+        [Parameter(Mandatory)][string]$ExpectedMountPoint,
+        [bool]$Required = $false
+    )
+
+    if (-not $RegistryKeyExists) {
+        if ($Required) { throw 'O Google Drive e obrigatorio, mas a chave DriveFS ainda nao existe. Abra e configure o aplicativo uma vez.' }
+        return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'PendingManual'; Action = 'PendingManual'; Reason = 'RegistryKeyMissing'; Detail = 'Abra e configure o Google Drive uma vez; a chave DriveFS ainda nao existe.' }
+    }
+    if (-not $PropertyExists) {
+        if ($Required) { throw 'O Google Drive e obrigatorio, mas DefaultMountPoint ainda nao existe. Abra e configure o aplicativo uma vez.' }
+        return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'PendingManual'; Action = 'PendingManual'; Reason = 'DefaultMountPointMissing'; Detail = 'Abra e configure o Google Drive uma vez; DefaultMountPoint ainda nao foi criado.' }
+    }
+    if ([string]::IsNullOrWhiteSpace($CurrentMountPoint) -or $CurrentMountPoint -match "[`r`n]" -or -not [IO.Path]::IsPathRooted($CurrentMountPoint)) {
+        if ($Required) { throw "O Google Drive e obrigatorio e registrou DefaultMountPoint invalido: '$CurrentMountPoint'. Nada foi alterado." }
+        return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'ManualRequired'; Action = 'ManualRequired'; Reason = 'InvalidDefaultMountPoint'; Detail = "DefaultMountPoint possui valor invalido: '$CurrentMountPoint'. Nada foi alterado." }
+    }
+    try { $normalizedCurrent = [IO.Path]::GetFullPath($CurrentMountPoint).TrimEnd('\') }
+    catch {
+        if ($Required) { throw "O Google Drive e obrigatorio e registrou DefaultMountPoint com formato invalido: '$CurrentMountPoint'. Nada foi alterado." }
+        return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'ManualRequired'; Action = 'ManualRequired'; Reason = 'InvalidDefaultMountPoint'; Detail = "DefaultMountPoint possui formato invalido: '$CurrentMountPoint'. Nada foi alterado." }
+    }
+    if ($normalizedCurrent -ne $ExpectedMountPoint) {
+        if ($Required) { throw "O Google Drive e obrigatorio, mas usa $normalizedCurrent em vez de $ExpectedMountPoint. Nada foi sobrescrito." }
+        return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'ManualRequired'; Action = 'ManualRequired'; Reason = 'DifferentDefaultMountPoint'; Detail = "Google Drive usa $normalizedCurrent; esperado: $ExpectedMountPoint. Nada foi sobrescrito." }
+    }
+    return [pscustomobject]@{ Path = $ExpectedMountPoint; Status = 'Ready'; Action = 'AlreadyConfigured'; Reason = 'Valid'; Detail = 'DefaultMountPoint corresponde ao caminho configurado.' }
+}
+
 function Set-PcSetupGoogleDriveStreamingMountPoint {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [bool]$Required = $false)
 
     $mountPoint = [IO.Path]::GetFullPath($Path).TrimEnd('\')
     if (-not (Test-Path -LiteralPath $mountPoint -PathType Container)) { throw "A pasta do Google Drive ainda nao existe: $mountPoint" }
     $registryPath = 'HKCU:\Software\Google\DriveFS'
-    $current = $null
-    if (Test-Path -LiteralPath $registryPath) {
-        $current = Get-ItemPropertyValue -LiteralPath $registryPath -Name 'DefaultMountPoint' -ErrorAction SilentlyContinue
+    $keyExists = Test-Path -LiteralPath $registryPath
+    $property = $null
+    if ($keyExists) {
+        $registryValues = Get-ItemProperty -LiteralPath $registryPath -ErrorAction Stop
+        $property = $registryValues.PSObject.Properties['DefaultMountPoint']
     }
-    if (-not [string]::IsNullOrWhiteSpace([string]$current) -and [IO.Path]::GetFullPath([string]$current).TrimEnd('\') -eq $mountPoint) {
-        return [pscustomobject]@{ Path = $mountPoint; RegistryPath = $registryPath; Action = 'AlreadyConfigured' }
-    }
-    if (Get-ChildItem -LiteralPath $mountPoint -Force -ErrorAction Stop | Select-Object -First 1) {
-        throw "O Google Drive exige um ponto de montagem vazio. Revise manualmente o conteudo de $mountPoint; nada foi removido."
-    }
-    if (-not (Test-Path -LiteralPath $registryPath)) { New-Item -Path $registryPath -Force | Out-Null }
-    New-ItemProperty -LiteralPath $registryPath -Name 'DefaultMountPoint' -PropertyType String -Value $mountPoint -Force | Out-Null
-    $confirmed = [string](Get-ItemPropertyValue -LiteralPath $registryPath -Name 'DefaultMountPoint' -ErrorAction Stop)
-    if ([IO.Path]::GetFullPath($confirmed).TrimEnd('\') -ne $mountPoint) { throw 'O ponto de montagem do Google Drive nao foi confirmado no perfil atual.' }
-    return [pscustomobject]@{ Path = $mountPoint; RegistryPath = $registryPath; Action = 'Configured' }
+    $state = Resolve-PcSetupGoogleDriveMountPointState -RegistryKeyExists $keyExists -PropertyExists ($null -ne $property) -CurrentMountPoint $(if ($property) { [string]$property.Value } else { $null }) -ExpectedMountPoint $mountPoint -Required:$Required
+    $state | Add-Member -NotePropertyName RegistryPath -NotePropertyValue $registryPath
+    if ($state.Status -in @('PendingManual','ManualRequired')) { Write-Warning "Google Drive pendente: $($state.Detail) A reconciliacao continuara." }
+    return $state
 }
 
 function Get-PcSetupEmptyStartAsset {
@@ -266,7 +294,7 @@ if ($personalization.Taskbar.Enabled) { $planActions += "Tentar aplicar $(@($per
 if ($personalization.RedirectKnownFolders) { $planActions += "Redirecionar pastas pessoais para Storage.Paths.$($personalization.KnownFoldersPathKey), copiando o conteudo sem apagar a origem" }
 if ($personalization.RestoreKnownFoldersToProfile) { $planActions += 'Restaurar as pastas pessoais para o perfil padrao do Windows, copiando o conteudo sem apagar a origem antiga' }
 if ($personalization.ProfileLink.Enabled) { $planActions += "Criar a juncao $($personalization.ProfileLink.Name) para o perfil original do Windows" }
-if ($personalization.GoogleDrive.Enabled) { $planActions += "Configurar Google Drive em streaming usando Storage.Paths.$($personalization.GoogleDrive.PathKey)" }
+if ($personalization.GoogleDrive.Enabled) { $planActions += "Verificar Google Drive em streaming usando Storage.Paths.$($personalization.GoogleDrive.PathKey)" }
 if ($wallpaperSource) { $planActions += "Aplicar plano de fundo: $wallpaperSource" }
 if ($lockScreenSource) { $planActions += "Preparar a tela de bloqueio para selecao manual: $lockScreenSource" }
 if ($mode -eq 'Plan') {
@@ -417,7 +445,7 @@ if ($personalization.ProfileLink.Enabled) {
 $googleDriveResult = $null
 if ($personalization.GoogleDrive.Enabled) {
     $googleDrivePath = [string]$configuredPaths[[string]$personalization.GoogleDrive.PathKey]
-    $googleDriveResult = Set-PcSetupGoogleDriveStreamingMountPoint -Path $googleDrivePath
+    $googleDriveResult = Set-PcSetupGoogleDriveStreamingMountPoint -Path $googleDrivePath -Required ([bool]$personalization.GoogleDrive.Required)
     $actions += "GoogleDriveStreaming:$($googleDriveResult.Action)"
 }
 

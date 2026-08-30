@@ -144,7 +144,10 @@ function Import-PcSetupConfiguration {
         $configuration.Personalization['ProfileLink'] = @{ Enabled = $false; PathKey = 'UserRoot'; Name = 'Data' }
     }
     if ($configuration.Personalization -is [hashtable] -and -not $configuration.Personalization.ContainsKey('GoogleDrive')) {
-        $configuration.Personalization['GoogleDrive'] = @{ Enabled = $false; Mode = 'Streaming'; PathKey = 'Drive' }
+        $configuration.Personalization['GoogleDrive'] = @{ Enabled = $false; Mode = 'Streaming'; PathKey = 'Drive'; Required = $false }
+    }
+    elseif ($configuration.Personalization.GoogleDrive -is [hashtable] -and -not $configuration.Personalization.GoogleDrive.ContainsKey('Required')) {
+        $configuration.Personalization.GoogleDrive['Required'] = $false
     }
     $requiredKeys = @{
         Execution      = @('Mode','OnMissingSetting','CollectSecretsBeforeApply','StoreSecretsInRepository')
@@ -295,7 +298,9 @@ function Import-PcSetupConfiguration {
     Assert-PcSetupTableKey -Table $configuration.Personalization.ProfileLink -Key 'Name' -Path 'config.Personalization.ProfileLink'
     if ([string]$configuration.Personalization.ProfileLink.Name -notmatch '^[^\\/:*?"<>|\r\n]+$' -or [string]$configuration.Personalization.ProfileLink.Name -in @('.', '..')) { throw 'Personalization.ProfileLink.Name deve ser um unico nome de pasta valido.' }
     Assert-PcSetupTableKey -Table $configuration.Personalization.GoogleDrive -Key 'Mode' -Path 'config.Personalization.GoogleDrive'
+    Assert-PcSetupTableKey -Table $configuration.Personalization.GoogleDrive -Key 'Required' -Path 'config.Personalization.GoogleDrive'
     if ([string]$configuration.Personalization.GoogleDrive.Mode -ne 'Streaming') { throw 'Personalization.GoogleDrive.Mode suportado: Streaming.' }
+    if (-not ($configuration.Personalization.GoogleDrive.Required -is [bool])) { throw 'Personalization.GoogleDrive.Required deve ser booleano.' }
     foreach ($listName in @('RemoveAppxPackages','PreserveAppxPackages')) {
         $items = @($configuration.Personalization[$listName] | ForEach-Object { [string]$_ })
         if (@($items | Where-Object { [string]::IsNullOrWhiteSpace($_) -or $_ -match "[`r`n]" }).Count -gt 0) { throw "Personalization.$listName contem um item invalido." }

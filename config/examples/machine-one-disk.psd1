@@ -274,6 +274,7 @@
             Enabled = $false
             Mode    = 'Streaming'
             PathKey = 'Drive'
+            Required = $false
         }
         WallpaperPath            = ''
         LockScreen = @{
